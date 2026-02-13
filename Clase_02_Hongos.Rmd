@@ -1,0 +1,213 @@
+---
+title: "Clase 02 - Hongos (Agaricus-Lepiota)"
+author: "jorge ruiz (york)"
+date: "02/06/2026"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+### Análisis del Problema
+El objetivo es determinar con el mejor nivel de exactitud si un hongo es **comestible** o **venenoso**, usando el dataset **Agaricus-Lepiota** (UCI Mushroom).
+
+### Preparación de los datos
+
+```{r Librerías de uso}
+library('ggplot2')
+library('caTools')
+library('caret')
+```
+
+```{r carga y prepara datos}
+# Ruta local de datos
+ruta <- file.path(getwd(), 'data')
+
+# Dataset sin encabezados
+archivo <- file.path(ruta, 'agaricus-lepiota.data')
+
+# Valida que el archivo exista (evita el error "No such file or directory")
+if (!file.exists(archivo)) {
+  stop(paste0('No se encontró el archivo: ', archivo, '\n','Verifica tu working directory con getwd() y que exista la carpeta /data.'))
+}
+
+# Nombres de columnas según agaricus-lepiota.names
+col_names <- c(
+  'class',
+  'cap_shape','cap_surface','cap_color','bruises','odor',
+  'gill_attachment','gill_spacing','gill_size','gill_color',
+  'stalk_shape','stalk_root','stalk_surface_above_ring','stalk_surface_below_ring',
+  'stalk_color_above_ring','stalk_color_below_ring',
+  'veil_type','veil_color','ring_number','ring_type',
+  'spore_print_color','population','habitat'
+)
+
+datos <- read.csv(
+  file = archivo,
+  header = FALSE,
+  sep = ',',
+  stringsAsFactors = FALSE,
+  na.strings = c('?', 'NA', '')
+)
+
+# Asigna nombres a columnas
+colnames(datos) <- col_names
+
+# Tratamiento de nulos:
+# En este dataset la mayoría de nulos está en stalk_root (denotado por '?').
+# Se imputa con la moda (valor más frecuente).
+moda <- function(x) {
+  ux <- na.omit(x)
+  if (length(ux) == 0) return(NA)
+  tb <- sort(table(ux), decreasing = TRUE)
+  names(tb)[1]
+}
+
+for (cn in colnames(datos)) {
+  if (any(is.na(datos[[cn]]))) {
+    datos[[cn]][is.na(datos[[cn]])] <- moda(datos[[cn]])
+  }
+}
+
+# Convertir a factor todas las variables categóricas
+for (cn in colnames(datos)) {
+  datos[[cn]] <- factor(datos[[cn]])
+}
+
+# Exploración rápida
+str(datos)
+summary(datos$class)
+```
+
+### Exploración de los datos
+
+#### Distribución de hongos por su clase (comestible/venenoso)
+
+```{r plot_distribucion}
+# Plot (base)
+plot(datos$class, main = 'Distribución de Hongos por Clase',
+     xlab = 'Clase (e=comestible, p=venenoso)', ylab = 'Frecuencia',
+     col = c('yellow','red'))
+
+# Barplot (base)
+barplot(table(datos$class),
+        main = 'Distribución de Hongos por Clase',
+        xlab = 'Clase (e=comestible, p=venenoso)', ylab = 'Frecuencia',
+        col = c('yellow','red'))
+
+# ggplot2
+p <- ggplot(datos, aes(x = class, fill = class)) +
+  geom_bar() +
+  labs(title = 'Distribución de Hongos por Clase', x = 'Clase', y = 'Frecuencia') +
+  scale_fill_manual(values = c('e' = 'gold', 'p' = 'tomato')) +
+  theme_minimal()
+print(p)
+```
+
+### Modelo predictivo (GLM Binomial)
+
+```{r split_7030}
+set.seed(1024)
+
+# Segmentación 70/30
+splt <- sample.split(datos$class, SplitRatio = 0.7)
+datatrain <- datos[splt, ]
+datatest  <- datos[!splt, ]
+
+# Quita niveles no usados luego del split (importante para nlevels y contrasts)
+datatrain <- droplevels(datatrain)
+datatest  <- droplevels(datatest)
+
+# Elimina predictores constantes (factores con < 2 niveles) en training,
+# porque glm() no puede construir contrasts con 1 solo nivel.
+pred_cols <- setdiff(names(datatrain), 'class')
+niveles_train <- sapply(datatrain[pred_cols], function(x) nlevels(x))
+cols_constantes <- names(niveles_train[niveles_train < 2])
+if (length(cols_constantes) > 0) {
+  datatrain <- datatrain[, setdiff(names(datatrain), cols_constantes)]
+  datatest  <- datatest[,  setdiff(names(datatest),  cols_constantes)]
+}
+
+# Vuelve a dropear por seguridad tras eliminar columnas
+datatrain <- droplevels(datatrain)
+datatest  <- droplevels(datatest)
+
+dim(datatrain)
+dim(datatest)
+prop.table(table(datatrain$class))
+prop.table(table(datatest$class))
+```
+
+#### Gráficas de correlación entre variables
+> Nota: todas las variables son categóricas. Para visualizar una correlación aproximada, se codifican a enteros (códigos de factor) y se calcula correlación sobre esos códigos.
+
+```{r correlacion}
+X <- data.frame(lapply(datatrain, function(col) as.numeric(col)))
+cm <- cor(X)
+
+# Heatmap base
+heatmap(cm,
+        main = 'Correlación (aprox) usando códigos numéricos de factores',
+        Colv = NA, Rowv = NA, scale = 'none')
+```
+
+#### Modelo ingenuo (baseline)
+
+```{r modelo_ingenuo}
+# Clase más frecuente en entrenamiento
+clase_mayoritaria <- names(sort(table(datatrain$class), decreasing = TRUE))[1]
+
+# Predicción ingenua
+pred_ingenuo <- factor(rep(clase_mayoritaria, nrow(datatest)), levels = levels(datatest$class))
+real <- datatest$class
+
+cat('Clase mayoritaria (entrenamiento):', clase_mayoritaria, '\n\n')
+
+# Matriz de confusión (ingenuo)
+mc_ing <- table(Real = real, Predicho = pred_ingenuo)
+print(mc_ing)
+
+# Métricas (caret)
+confusionMatrix(pred_ingenuo, real)
+```
+
+#### Modelo GLM (Regresión logística binomial)
+
+```{r modelo_glm}
+# GLM binomial; respuesta class (e/p)
+# Usamos todas las variables como predictoras.
+
+# Verificación final (defensiva): elimina cualquier predictor que aún haya quedado
+# con 1 solo nivel en el set de entrenamiento.
+pred_cols2 <- setdiff(names(datatrain), 'class')
+niveles_train2 <- sapply(datatrain[pred_cols2], function(x) nlevels(droplevels(x)))
+cols_constantes2 <- names(niveles_train2[niveles_train2 < 2])
+if (length(cols_constantes2) > 0) {
+  datatrain <- datatrain[, setdiff(names(datatrain), cols_constantes2)]
+  datatest  <- datatest[,  setdiff(names(datatest),  cols_constantes2)]
+}
+
+modelo <- glm(class ~ ., family = binomial, data = datatrain)
+summary(modelo)
+
+# Probabilidad de clase 'p' (depende del nivel de referencia)
+proba <- predict(modelo, newdata = datatest, type = 'response')
+
+# Determina qué nivel corresponde a "evento" según levels()
+levels(datatest$class)
+
+# Si el primer nivel es 'e', entonces proba es P(class != 'e') => P('p')
+# Umbral 0.5 para clasificar
+pred_glm <- ifelse(proba >= 0.5, 'p', 'e')
+pred_glm <- factor(pred_glm, levels = levels(datatest$class))
+
+# Matriz de confusión (GLM)
+head(pred_glm)
+table(pred_glm)
+mc_glm <- table(Real = real, Predicho = pred_glm)
+print(mc_glm)
+
+# Métricas (caret)
+confusionMatrix(pred_glm, real)
+```
